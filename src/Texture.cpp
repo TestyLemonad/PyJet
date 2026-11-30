@@ -1,5 +1,6 @@
 #include "Texture.hpp"
 #include <algorithm>
+#include <cmath>
 
 namespace Renderer
 {
@@ -109,9 +110,21 @@ uint16_t Texture::getPixel(int u, int v)
     return color;
     }
     #endif
-    // Scale down the fixed-point UV coordinates to the texture dimensions
-    u = (u * width) / FIXED_POINT_SCALE;
-    v = (v * height) / FIXED_POINT_SCALE;
+    // Scale down the fixed-point UV coordinates to the texture dimensions.
+    // Both operands can be negative (UV wrap around a modded int, or CLAMP
+    // only bounding the value below 1024 while a projected triangle still
+    // needs the interpolation origin outside the texture).  C++ truncates
+    // toward zero, so a negative quotient used to feed a negative row index
+    // into `data[]`; floor the quotient instead and clamp it into the image.
+    // Non-negative coordinates keep the exact previous fast division.
+    const int32_t su = (u >= 0) ? (u * width) / FIXED_POINT_SCALE
+        : static_cast<int32_t>(std::floor(static_cast<double>(u) * width /
+                                          FIXED_POINT_SCALE));
+    const int32_t sv = (v >= 0) ? (v * height) / FIXED_POINT_SCALE
+        : static_cast<int32_t>(std::floor(static_cast<double>(v) * height /
+                                          FIXED_POINT_SCALE));
+    u = std::min(std::max(su, 0), width - 1);
+    v = std::min(std::max(sv, 0), height - 1);
 
     // Retrieve the color from the texture data
     uint16_t color = 0;

@@ -14,10 +14,13 @@ from ._pyjet import (
     PointLight,
     Scene,
     ShadingMode,
+    Sprite,
+    Texture,
     Vector3,
     PIXEL_FORMAT,
     framebuffer_to_rgb,
     framebuffer_to_rgba,
+    rgb565,
 )
 
 def _read_version():
@@ -53,8 +56,11 @@ __all__ = [
     "PointLight",
     "Scene",
     "ShadingMode",
+    "Sprite",
+    "Texture",
     "Vector3",
     "framebuffer_to_rgb",
     "framebuffer_to_rgba",
+    "rgb565",
     "PIXEL_FORMAT",
 ]

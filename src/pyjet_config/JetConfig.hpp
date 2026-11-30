@@ -118,13 +118,16 @@
 
 // TEXTURE_MAPPING: Enable affine UV texture mapping. Fast but can cause
 // perspective-incorrect warping on large triangles viewed at an angle.
-#define TEXTURE_MAPPING 0
+// The Python build enables it so Material.diffuse_map and mesh UVs work.
+#define TEXTURE_MAPPING 1
 
 // PERSPECTIVE_CORRECT_TEXTURES: Correct the affine warp with per-pixel W
 // division. More accurate; noticeably slower. When compiled in, materials
 // default to perspective UVs but can select affine via perspectiveCorrect=false.
 // The runtime flag affects UVs, not the build's Phong normal interpolation.
-#define PERSPECTIVE_CORRECT_TEXTURES 0
+// Desktop Python targets have the headroom, and floor/wall textures in the
+// examples need correct perspective to avoid visible warping.
+#define PERSPECTIVE_CORRECT_TEXTURES 1
 
 // Opt-in desktop-quality UV interpolation using full-width edge weights and
 // double reciprocals. Avoids large projected triangle overflow and distant
