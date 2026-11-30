@@ -31,14 +31,24 @@ void compositeSprites(uint16_t* line, int width, int y,
 
 void Sprite2D::blendTextureRow(uint16_t* dst, int count, int outputX, int outputY,
                                uint8_t combinedAlpha, bool swapDestination) const {
+    // Defensive: this is public and a direct caller may skip the checks the
+    // Scene blit loop performs. A zero scale used to divide by zero here.
+    if (count <= 0 || scale <= 0 || !material || !material->diffuseMap) return;
     const Texture& tex = *material->diffuseMap;
-    const int step = 256 / scale;
+    if (tex.width <= 0 || tex.height <= 0 || !tex.data) return;
+    // 256/scale is the source-texel step in 8.8 fixed point; a sprite scaled
+    // beyond 256x would truncate it to 0 and freeze the sampler on texel 0.
+    const int step = std::max(1, 256 / scale);
     int sy = (outputY * step) >> 8;
     if (textureFlags & MIRROR_Y) {
         if (sy >= tex.height) sy = 2 * tex.height - 1 - sy;
     } else if (textureFlags & FLIP_Y) {
         sy = tex.height - 1 - sy;
     }
+    // Clamp after the flips: an oversized sprite (or a flipped row above the
+    // texture) would otherwise read outside the source image.
+    if (sy < 0) sy = 0;
+    if (sy >= tex.height) sy = tex.height - 1;
     const uint16_t* row = tex.data + sy * tex.width;
     const auto mode = blendMode == BlendMode::BLEND_ADD
         ? RGB565BlendMode::Add : RGB565BlendMode::Alpha255;

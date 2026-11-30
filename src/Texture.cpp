@@ -1,4 +1,5 @@
 #include "Texture.hpp"
+#include <algorithm>
 
 namespace Renderer
 {
@@ -21,6 +22,9 @@ uint16_t Texture::getPixel(int u, int v)
 #endif
         return tiled->sample(u,v);
     }
+    // Degenerate textures would otherwise index the (possibly null) pixel
+    // buffer with negative/garbage coordinates.
+    if (width <= 0 || height <= 0 || data == nullptr) return 0;
     switch (addressMode)
     {
     case WRAP:
@@ -115,9 +119,13 @@ uint16_t Texture::getPixel(int u, int v)
         // If a palette is provided, use it to get the color.
         // paletteSize>0 means animated: offset the index so the palette
         // appears to scroll without touching the texture data (Sonic trick).
-        uint8_t colorIndex = ((uint8_t*)data)[v * width + u];
+        const int rawIndex = ((uint8_t*)data)[v * width + u];
+        int colorIndex = rawIndex;
         if (paletteSize > 0) {
-            colorIndex = (colorIndex + paletteOffset) % paletteSize;
+            // paletteOffset is public and may be set by hand, so wrap a
+            // negative value into range instead of indexing backwards.
+            colorIndex = (rawIndex + paletteOffset) % paletteSize;
+            if (colorIndex < 0) colorIndex += paletteSize;
         }
         color = palette[colorIndex];
     }

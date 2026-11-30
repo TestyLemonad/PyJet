@@ -514,6 +514,18 @@ namespace Renderer
         bool brightnessPrecomputed,
         int32_t avgZHint)
     {
+        // A null depth buffer is the documented "no depth buffer" case (see
+        // the Rasterizer constructor): treat it as ignore-and-don't-write so
+        // the pixel loop never dereferences it.
+        if constexpr (UseDepth)
+        {
+            if (zBuffer == nullptr)
+            {
+                ignoreZBuffer = true;
+                noWriteZBuffer = true;
+            }
+        }
+
         // Fold per-object fade alpha into the material alpha up front so
         // every downstream alpha decision (early-out, depth fog, stipple
         // under SCREEN_DOOR_ALPHA, traditional blend without it) sees the
@@ -552,6 +564,7 @@ namespace Renderer
 
 #if JET_FAST_SIMPLE_SPANS
         const bool simpleMaterial = !material->shader
+            && material->shadingMode != ShadingMode::WIREFRAME
     #if LIGHTING
             && emissive
     #endif
@@ -570,7 +583,7 @@ namespace Renderer
         int32_t nearPlane = camera->nearPlane;
         int32_t farPlane = camera->farPlane;
 
-        static constexpr bool perPixelZ = UseDepth || !(Z_BUFFERING && JET_RUNTIME_DEPTH) ||
+        [[maybe_unused]] static constexpr bool perPixelZ = UseDepth || !(Z_BUFFERING && JET_RUNTIME_DEPTH) ||
             Z_BRIGHTNESS || DEPTH_ALPHA_BLEND || TEXTURE_MAPPING || MAX_PICK_QUERIES > 0;
 #if !FAST_Z
         if constexpr (!perPixelZ) {
@@ -860,7 +873,9 @@ namespace Renderer
         const uintptr_t frameStart = (uintptr_t)framebuffer;
         const size_t frameBytes = size_t(screenWidth / (HALF_WIDTH_BUFFERS ? 2 : 1))
             * (screenHeight / (FIELD_BUFFERS ? 2 : 1)) * sizeof(uint16_t);
-        const bool textureFeedback = (directRGB565 || directIndexed8)
+        // Only some feature combinations sample the texture back out of the
+        // framebuffer; when they are compiled out this stays unused.
+        [[maybe_unused]] const bool textureFeedback = (directRGB565 || directIndexed8)
             && ((textureStart < frameStart + frameBytes
                 && frameStart < textureStart + size_t(diffuseMap->width) * diffuseMap->height
                     * (directIndexed8 ? sizeof(uint8_t) : sizeof(uint16_t)))
@@ -871,7 +886,9 @@ namespace Renderer
     #endif
 #endif
 
+#if TEXTURE_MAPPING
         Vector2 uv = {0, 0};
+#endif
 #endif
 
 #if LIGHTING || Z_BRIGHTNESS
@@ -1074,7 +1091,9 @@ namespace Renderer
         }
 #endif
 
+#if JET_FAST_SIMPLE_SPANS
         const bool plainOpaqueReplace = (alpha == 255 && !isWaterReflect && !isAdditive);
+#endif
 #if JET_FAST_OPAQUE_UNLIT_SPANS
         const bool fastOpaqueUnlit = alpha == 255 && !material->shader &&
             material->shadingMode == ShadingMode::UNLIT
@@ -1130,7 +1149,7 @@ namespace Renderer
         // renderEvenLines==true  (even frame) → render where (x+y) is even (parity 0).
         // renderEvenLines==false (odd  frame) → render where (x+y) is odd  (parity 1).
         // Only meaningful when checkerboardMode is true; otherwise unused.
-        const int cbFrameParity = renderEvenLines ? 0 : 1;
+        [[maybe_unused]] const int cbFrameParity = renderEvenLines ? 0 : 1;
 
         // -- Incremental edge function setup --
         // The edge function w_i(x, y) is linear in x and y, so rather than
@@ -1251,6 +1270,14 @@ namespace Renderer
         // Max number of xStep-sized pixel slots in this row.
         // Bounded by screenWidth/xStep (≤240) so int32 is sufficient.
         const int32_t iMaxRow = (maxX - minX) / xStep;
+
+        // Wireframe outline. The global Rasterizer::wireframeMode is a debug
+        // switch for the whole frame; a material may also request it on its
+        // own via ShadingMode::WIREFRAME (previously that enum value silently
+        // rendered as solid Gouraud shading). Both share the same per-scanline
+        // silhouette plotting in the row loop below.
+        const bool wireframe = wireframeMode ||
+            material->shadingMode == ShadingMode::WIREFRAME;
 
         // Specialize once per triangle so the simple-span build can discard
         // unused barycentric row updates on the incremental path. Inlining
@@ -1400,7 +1427,7 @@ namespace Renderer
                 // on for huge near-camera triangles in the previous
                 // Bresenham-edge implementation. The fill is replaced with
                 // at most two stores per scanline.
-                if (wireframeMode)
+                if (wireframe)
                 {
                     const uint16_t wireColor = material->color;
                     auto plotWire = [this, wireColor](int px, int py) {

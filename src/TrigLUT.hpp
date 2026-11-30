@@ -10,7 +10,12 @@ namespace Renderer
     const int ANGLE_MAX = 360;
     const int FIXED_POINT_SCALE = 1 << 10; // Adjusted for better precision
     constexpr int32_t FIXED_POINT_SHIFT = 10; // Use a fixed-point scale factor of 2^10
+#ifndef M_PI
+// Some standard libraries (notably MSVC with _USE_MATH_DEFINES) already
+// define M_PI; redefining it here produced a macro-redefinition warning or,
+// worse, a silently different value.
 #define M_PI 3.14159265358979323846
+#endif
 
     extern int32_t sin_table[ANGLE_MAX];
     extern int32_t tan_table[ANGLE_MAX];

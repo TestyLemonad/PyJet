@@ -160,7 +160,11 @@ namespace Renderer
 
     void Camera::lookAt(const Object *targetObject)
     {
-        lookAt(targetObject->position);
+        if (!targetObject) return;
+        // Face the object's visual centre (position + bounding-box centre),
+        // as documented. centreVolume is (0,0,0) until calculateBoundingBox()
+        // has run, so this degrades to the old behaviour for raw meshes.
+        lookAt(targetObject->position + targetObject->centreVolume);
     }
 
     void Camera::lookAtX(const Vector3 &target)
@@ -182,7 +186,8 @@ namespace Renderer
 
     void Camera::lookAtX(const Object *targetObject)
     {
-        lookAtX(targetObject->position);
+        if (!targetObject) return;
+        lookAtX(targetObject->position + targetObject->centreVolume);
     }
 
     void Camera::lookAtY(const Vector3 &target)
@@ -204,7 +209,8 @@ namespace Renderer
 
     void Camera::lookAtY(const Object *targetObject)
     {
-        lookAtY(targetObject->position);
+        if (!targetObject) return;
+        lookAtY(targetObject->position + targetObject->centreVolume);
     }
 
     void Camera::translateLocal(int32_t dx, int32_t dy, int32_t dz)
@@ -290,21 +296,27 @@ namespace Renderer
         // Delegate to float overload so both paths share one implementation.
         setFOV(static_cast<float>(fovDegrees), screenWidth);
         // Keep legacy integer cached fields in sync for any existing callers.
-        halfFOV = static_cast<int32_t>(fov) / 2;
-        if (halfFOV >= ANGLE_MAX) halfFOV %= ANGLE_MAX;
+        // Wrap into [0, ANGLE_MAX): a negative FOV must not index the tan table
+        // with a negative angle.
+        halfFOV = (static_cast<int32_t>(fov) / 2) % ANGLE_MAX;
+        if (halfFOV < 0) halfFOV += ANGLE_MAX;
         tanHalfFOV = lookupTanI(halfFOV);
         if (tanHalfFOV == 0) tanHalfFOV = 1;
     }
 
     void Camera::setFOV(float fovDegrees, int32_t screenWidth)
     {
+        // Reject NaN/inf rather than poisoning the cached projection. A zero
+        // or negative width would produce a degenerate (zero) scale.
+        if (!std::isfinite(fovDegrees)) return;
+        if (screenWidth <= 0) screenWidth = 1;
         fov = fovDegrees;
         // half-FOV in radians: fov/2 * pi/180 = fov * pi/360
         const float halfFovRad = fovDegrees * (static_cast<float>(M_PI) / 360.0f);
         const float t = tanf(halfFovRad);
         // fovFactor = (screenWidth/2) / tan(fov/2).
         // Projection: screenX = pos.x * fovFactor / pos.z + screenWidth/2
-        fovFactor = (t > 0.0f) ? (static_cast<float>(screenWidth / 2) / t) : 1.0f;
+        fovFactor = (t > 0.0f) ? (static_cast<float>(screenWidth) * 0.5f / t) : 1.0f;
     }
 
     void Camera::getRotationMatrix(int32_t& cosX, int32_t& sinX, 

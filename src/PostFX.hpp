@@ -64,6 +64,10 @@ private:
     #if POSTFX_MOTION_BLUR
     uint16_t* previousFrame;
     #endif
+    #if POSTFX_CHROMATIC
+    // Scratch copy of the frame so the channel split reads unmodified pixels.
+    uint16_t* chromaticTemp;
+    #endif
     #if POSTFX_ANTIALIASING
     // Cached unpacked channels + luminance for the previous (top) row.
     // Layout: 4 * screenWidth int16s, indexed [x*4 + {0=r,1=g,2=b,3=lum}].

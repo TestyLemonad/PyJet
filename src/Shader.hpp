@@ -95,7 +95,11 @@ struct Vector3
 
     int32_t length() const
     {
-        return static_cast<int32_t>(FastMath::approximateSqrt(x * x + y * y + z * z));
+        // 64-bit sum: int32 squares overflow above ~46,340 units per axis,
+        // which ordinary world-scale lighting normals never reach but which
+        // large procedurally generated meshes can.
+        const int64_t squared = (int64_t)x * x + (int64_t)y * y + (int64_t)z * z;
+        return static_cast<int32_t>(FastMath::approximateSqrt(squared));
     }
 
     void assign(int32_t x, int32_t y, int32_t z)

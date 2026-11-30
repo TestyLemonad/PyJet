@@ -294,9 +294,6 @@ struct PyMeshWrapper {
         const std::vector<std::array<uint16_t, 3>>& triangles,
         const std::vector<std::array<float, 3>>& normals = {})
     {
-        if (vertices.empty()) {
-            throw std::invalid_argument("Mesh requires at least 3 vertices");
-        }
         if (vertices.size() < 3) {
             throw std::invalid_argument("Mesh requires at least 3 vertices");
         }
@@ -443,12 +440,14 @@ PYBIND11_MODULE(_pyjet, m)
               const size_t pixels = checked_product(
                   static_cast<size_t>(width), static_cast<size_t>(height),
                   "framebuffer dimensions");
-              const size_t expected = pixels * sizeof(uint16_t);
+              const size_t expected = checked_product(
+                  pixels, sizeof(uint16_t), "framebuffer dimensions");
               if (static_cast<size_t>(PyBytes_GET_SIZE(framebuffer.ptr())) != expected) {
                   throw py::value_error(
                       "framebuffer size does not match width * height * 2");
               }
-              std::vector<uint8_t> output(pixels * 3);
+              std::vector<uint8_t> output(
+                  checked_product(pixels, 3, "framebuffer dimensions"));
               const char* source = PyBytes_AS_STRING(framebuffer.ptr());
               {
                   py::gil_scoped_release release;
@@ -476,7 +475,8 @@ and span helpers keep the hot render path independent of the Python GIL.
               const size_t pixels = checked_product(
                   static_cast<size_t>(width), static_cast<size_t>(height),
                   "framebuffer dimensions");
-              const size_t expected = pixels * sizeof(uint16_t);
+              const size_t expected = checked_product(
+                  pixels, sizeof(uint16_t), "framebuffer dimensions");
               if (static_cast<size_t>(PyBytes_GET_SIZE(framebuffer.ptr())) != expected) {
                   throw py::value_error(
                       "framebuffer size does not match width * height * 2");
@@ -490,7 +490,8 @@ and span helpers keep the hot render path independent of the Python GIL.
                       output.data(), pixels);
               }
               return py::bytes(reinterpret_cast<const char*>(output.data()),
-                               output.size() * sizeof(uint32_t));
+                               checked_product(output.size(), sizeof(uint32_t),
+                                               "framebuffer dimensions"));
           },
           py::arg("framebuffer"), py::arg("width"), py::arg("height"),
           R"pbdoc(
@@ -898,7 +899,8 @@ smooth shading.  The scene keeps the material alive.
         .def("get_framebuffer_rgb888",
              [](const PySceneWrapper& self) {
                  const size_t pixels = self.colorBuf.size();
-                 std::vector<uint8_t> output(pixels * 3);
+                 std::vector<uint8_t> output(
+                  checked_product(pixels, 3, "framebuffer dimensions"));
                  {
                      py::gil_scoped_release release;
                      convertRGB565ToRGB888(self.colorBuf.data(), output.data(), pixels);
