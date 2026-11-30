@@ -9,7 +9,12 @@ def test_primary_package_and_version():
     assert pyjet3d.Mesh is not None
     assert pyjet3d.PIXEL_FORMAT == "RGB565"
 
+    # The packaged sdist ships without version.txt (the version is baked in at
+    # build time), so only compare when the checkout provides the source file.
     version_file = Path(__file__).resolve().parents[1] / "version.txt"
+    if not version_file.exists():
+        assert pyjet3d.__version__
+        return
     expected = version_file.read_text(encoding="utf-8").strip()
     assert expected.startswith("v")
     assert pyjet3d.__version__ == expected[1:]
