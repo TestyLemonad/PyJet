@@ -36,7 +36,7 @@ def _read_version():
 
         return dist_version("pyjet3d")
     except PackageNotFoundError:
-        return "0.3.2"
+        return "0.3.3"
 
 
 __version__ = _read_version()
