@@ -11,13 +11,13 @@ contains rendered pixels.  pygame is only needed for the windowed front-end, so
 the demo tests are skipped when it is missing.
 """
 
+import importlib
 import importlib.util
 import os
 import pathlib
 import struct
 import sys
 
-import numpy as np
 import pytest
 
 import pyjet3d
@@ -120,18 +120,16 @@ def test_sprite_handles_survive_mesh_teardown():
 # ---------------------------------------------------------------------------
 
 
-def test_texture_accepts_numpy_rgb_and_rgba():
+def test_texture_accepts_rgb_and_rgba_buffers():
+    # Plain bytes keep this test dependency-free: the packaging build tests the
+    # wheel in a bare environment where numpy is not installed, and the binding
+    # accepts any buffer exposing RGB, RGBA or RGB565 data.
     scene, _ = make_scene()
-    rgb = np.zeros((4, 4, 3), dtype=np.uint8)
-    rgb[:, :, 0] = 255
     texture = pyjet3d.Texture(4, 4)
-    texture.load(rgb)
+    texture.load(bytes([255, 0, 0]) * 16)
     assert texture.get_pixel(1, 1) == 0xF800
 
-    rgba = np.zeros((4, 4, 4), dtype=np.uint8)
-    rgba[:, :, 1] = 255
-    rgba[:, :, 3] = 255
-    texture.load(rgba)
+    texture.load(bytes([0, 255, 0, 255]) * 16)
     assert texture.get_pixel(2, 2) == 0x07E0
 
     sprite = scene.add_texture_sprite(texture, 40, 40)
@@ -141,12 +139,29 @@ def test_texture_accepts_numpy_rgb_and_rgba():
     assert count_color(scene, 0x07E0) > 0
 
 
-def test_texture_rejects_wrong_shape():
+def test_texture_rejects_wrong_size():
     texture = pyjet3d.Texture(8, 8)
     with pytest.raises((ValueError, TypeError)):
-        texture.load(np.zeros((8, 8, 2), dtype=np.uint8))
+        # Right shape for a 4x4 texture, but this one is 8x8.
+        texture.load(bytes([0, 0, 0]) * 16)
     with pytest.raises((ValueError, TypeError)):
-        texture.load(np.zeros((4, 4, 3), dtype=np.uint8))
+        # Neither 3 nor 4 bytes per pixel.
+        texture.load(bytes([0, 0]) * 64)
+
+
+def test_texture_accepts_numpy_when_available():
+    np = pytest.importorskip("numpy")
+    texture = pyjet3d.Texture(4, 4)
+    rgb = np.zeros((4, 4, 3), dtype=np.uint8)
+    rgb[:, :, 0] = 255
+    texture.load(rgb)
+    assert texture.get_pixel(1, 1) == 0xF800
+
+    rgba = np.zeros((4, 4, 4), dtype=np.uint8)
+    rgba[:, :, 1] = 255
+    rgba[:, :, 3] = 255
+    texture.load(rgba)
+    assert texture.get_pixel(2, 2) == 0x07E0
 
 
 # ---------------------------------------------------------------------------
@@ -195,8 +210,11 @@ def load_demo():
 
 
 def test_demo_textures_are_generated():
+    if not (DEMO_DIR / "textures.py").exists():
+        pytest.skip("pymars demo is not present")
     if str(DEMO_DIR) not in sys.path:
         sys.path.insert(0, str(DEMO_DIR))
+    importlib.invalidate_caches()
     import textures
 
     texture = textures.sand(32)
