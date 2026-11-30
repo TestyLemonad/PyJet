@@ -1,0 +1,85 @@
+name: Sync version metadata
+
+# version.txt is the single source of truth for the release version. The
+# PlatformIO, Arduino and ESP-IDF manifests and the Python __version__ fallback
+# each need a plain copy of it, so this workflow keeps them in step:
+#
+#   * pull requests: fail when a manifest disagrees with version.txt
+#     (python scripts/sync_version.py --check)
+#   * pushes to the default branch: run the sync and commit the result back
+#     with the GitHub Actions bot
+#
+# The release workflow (.github/workflows/wheels.yml) runs the same script
+# before building, so artifacts are consistent even if the bot commit lags.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - version.txt
+      - scripts/sync_version.py
+  pull_request:
+    paths:
+      - version.txt
+      - scripts/sync_version.py
+      - library.json
+      - library.properties
+      - idf_component.yml
+      - src/pyjet3d/__init__.py
+      - .github/workflows/version-sync.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: version-sync-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Check version metadata
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify every manifest matches version.txt
+        run: python scripts/sync_version.py --check
+
+  sync:
+    name: Sync and commit
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Rewrite manifests from version.txt
+        run: python scripts/sync_version.py
+
+      - name: Commit and push when something changed
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- .; then
+            echo "All metadata already matches version.txt."
+            exit 0
+          fi
+
+          version="$(tr -d '[:space:]' < version.txt)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          # version.txt itself is not touched here, so this push does not
+          # re-trigger the workflow (and [skip ci] keeps other workflows quiet).
+          git commit -m "chore: sync version metadata to ${version} [skip ci]"
+          git push origin "HEAD:${GITHUB_REF_NAME}"

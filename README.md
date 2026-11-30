@@ -234,10 +234,27 @@ python -m build --wheel
 ```
 
 The release version lives in [`version.txt`](version.txt) as a single line such
-as `v0.3.0`.  A push that changes this file on `main` starts the release
-workflow: it builds wheels on Linux, Windows and macOS, creates or updates the
-matching GitHub release with the wheels attached, and publishes them to PyPI.
-See [`.github/workflows/wheels.yml`](.github/workflows/wheels.yml) for details.
+as `v0.3.2`.  It is the only place a version is edited: several build systems
+need a plain copy of it, and [`scripts/sync_version.py`](scripts/sync_version.py)
+writes those copies for you.
+
+```bash
+python scripts/sync_version.py           # update every manifest
+python scripts/sync_version.py --check   # verify, change nothing (CI mode)
+```
+
+The script updates the PlatformIO (`library.json`), Arduino
+(`library.properties`) and ESP-IDF (`idf_component.yml`) manifests plus the
+`pyjet3d.__version__` fallback in `src/pyjet3d/__init__.py`; CMake and
+`setup.py` read `version.txt` directly, and `pyproject.toml` takes its version
+from `setup.py`.  Pull requests that leave a copy out of date fail the
+`version-sync` workflow, and pushes to `main` that change `version.txt` let it
+commit the synchronised copies back automatically.
+
+A push that changes `version.txt` on `main` also starts the release workflow:
+it builds wheels on Linux, Windows and macOS, creates or updates the matching
+GitHub release with the wheels attached, and publishes them to PyPI.  See
+[`.github/workflows/wheels.yml`](.github/workflows/wheels.yml) for details.
 
 ## Community and license
 
