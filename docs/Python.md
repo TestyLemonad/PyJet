@@ -19,6 +19,8 @@ features; see [Engine documentation](#engine-documentation) at the end.
 - [Camera](#camera)
 - [Meshes and winding](#meshes-and-winding)
 - [Materials and shading](#materials-and-shading)
+- [Textures](#textures)
+- [Sprites and HUD overlays](#sprites-and-hud-overlays)
 - [Lights](#lights)
 - [Framebuffer and images](#framebuffer-and-images)
 - [Animation](#animation)
@@ -319,15 +321,113 @@ Shading modes:
 | `ShadingMode.WATER_REFLECT` | The engine's animated water-reflection surface mode. |
 | `ShadingMode.ADDITIVE` | Additive glow/neon style; lighting is bypassed. |
 
-The Python build does not expose textures or custom shaders, so material
-`color` is the visible surface colour unless a special shading mode is used.
-`emissive=True` and `UNLIT` are the simplest ways to make a bright object that
-does not react to lights.
+Materials can be textured: assign a `Texture` to `diffuse_map` and the mesh's
+UVs are sampled from it (see [Textures](#textures)).  Custom shaders are still
+native-engine only.
 
 `diffuse`, `specular`, `specularExponent`, `perspectiveCorrect`, `waterYBias`
 and `waterReflectionMaxY` are exposed for engine-compatible material setup.
 The most useful properties for ordinary Python scenes are `color`, `alpha`,
-`emissive` and `shadingMode`.
+`emissive`, `shadingMode` and `diffuse_map`.
+
+## Textures
+
+`pyjet3d.Texture` owns an RGB565 image.  Create it at a power-of-two size when
+you want the renderer's fastest sampling path, then fill it either a pixel at a
+time or in bulk.
+
+```python
+import numpy as np
+import pyjet3d
+
+# From a NumPy image: (height, width, 3) RGB or (height, width, 4) RGBA, uint8.
+image = np.zeros((64, 64, 3), dtype=np.uint8)
+image[..., 0] = 255
+checker = pyjet3d.Texture(64, 64)
+checker.load(image)                 # also accepts flat bytes and RGB565 arrays
+
+# From packed RGB565 values, e.g. generated procedurally.
+tile = pyjet3d.Texture(16, 16)
+tile.set_pixels([pyjet3d.rgb565(200, 80, 60)] * (16 * 16))
+
+tile.set_pixel(0, 0, 0xFFFF)
+assert tile.get_pixel(0, 0) == 0xFFFF
+```
+
+Attach a texture to a material and give the mesh UVs.  UVs are in `[0, 1]` and
+are addressed with the texture's `address_mode` when they fall outside it:
+
+```python
+material = pyjet3d.Material(0xFFFF)
+material.diffuse_map = checker
+material.shadingMode = pyjet3d.ShadingMode.FLAT
+
+mesh = pyjet3d.Mesh(
+    [(-100, 100, 0), (100, 100, 0), (100, -100, 0), (-100, -100, 0)],
+    [(0, 1, 2), (0, 2, 3)],
+    [],
+    [(0, 0), (2, 0), (2, 2), (0, 2)],     # (0..2) tiles twice per axis
+)
+scene.addMesh(mesh, material)
+```
+
+`Texture.load` accepts a NumPy `(h, w, 3)`/`(h, w, 4)` uint8 array, a NumPy
+`(h, w)` uint16 RGB565 array, and a flat `bytes`/`bytearray` buffer of RGB or
+RGBA bytes.  The shape must match the texture's `width`/`height`.
+
+Set `has_alpha` and `alpha_color` on a texture to colour-key it: pixels equal
+to `alpha_color` become transparent, which is the cheapest way to cut a
+sprite-like shape out of a quad.
+
+## Sprites and HUD overlays
+
+Sprites are 2D rectangles composited over the finished 3D frame.  They are the
+right tool for particles, UI elements and full-screen overlays, and they are
+much cheaper than building extra geometry.
+
+```python
+sprite = scene.add_sprite(pyjet3d.rgb565(255, 200, 80), 12, 12, z_order=10)
+sprite.x, sprite.y = 40, 30          # top-left corner, in framebuffer pixels
+sprite.alpha = 200                   # 0..255
+sprite.enabled = False               # hide without removing it
+
+solid = scene.add_texture_sprite(texture, 64, 64, z_order=5)
+framebuffer_sprite = scene.add_framebuffer_sprite(scene, z_order=0)
+
+assert scene.remove_sprite(sprite) is True
+print(scene.sprite_count)
+```
+
+Solid sprites can be resized after creation; call `resolve()` to apply the new
+size.  Textured sprites always follow their texture's dimensions, so resizing
+them raises `ValueError`.
+
+| Method | Result |
+| --- | --- |
+| `add_sprite(color, width, height, z_order=0)` | A solid-colour sprite. |
+| `add_texture_sprite(texture, width, height, z_order=0)` | A textured sprite (size follows the texture). |
+| `add_framebuffer_sprite(scene, z_order=0)` | A sprite showing another scene's framebuffer. |
+| `remove_sprite(sprite)` | Remove one sprite; returns `True` if it was present. |
+| `sprite_count` | Number of sprites currently attached. |
+
+Sprites are drawn after post-processing, sorted by `z_order` (lower first), and
+respect `alpha`.  Use `sprite.blend_additive = True` for glows and sparks.
+
+## Rebuilding a scene every frame
+
+`Scene` keeps its camera, lights, back colour and sprites when you rebuild the
+geometry.  `clear_meshes()` drops every object while leaving all of that in
+place, which makes the "clear and re-add" pattern cheap enough for animation:
+
+```python
+while running:
+    scene.clear_meshes()
+    for entity in world:
+        scene.addMesh(entity.mesh, entity.material)
+    scene.render()
+```
+
+## Lights
 
 ## Lights
 
@@ -662,8 +762,9 @@ code.
 - **A large scene is clipped:** increase `camera.farPlane`; decrease
   `nearPlane` for close objects.  Keep in mind that the renderer is a software
   rasteriser and very large framebuffers are expensive.
-- **Textures or sprites are missing:** they are native C++ engine features not
-  exposed by the current Python bindings.
+- **A texture looks flat or blurry:** check `camera.farPlane` and the mesh UVs;
+  UVs outside `[0, 1]` are only wrapped when `texture.address_mode` allows it.
+  Also confirm `material.diffuse_map` is set, not just `material.color`.
 
 ## Demos
 
@@ -674,6 +775,7 @@ The repository includes dependency-free Python demos:
 | [`examples/python/triangle.py`](../examples/python/triangle.py) | Minimal render and PPM output. |
 | [`examples/python/lit_cube.py`](../examples/python/lit_cube.py) | A depth-tested cube with directional, ambient and point lights; `--smooth` demonstrates authored normals. |
 | [`examples/python/orbit.py`](../examples/python/orbit.py) | A short rotating-cube frame sequence with the same lighting rig. |
+| [`examples/pymars/`](../examples/pymars/) | **PyMars**, a playable Mars: Mars style jetpack game: textured pads, procedural art, sprites, HUD, sound and a pygame front-end. |
 
 Run them from the repository root:
 
@@ -684,9 +786,20 @@ python examples/python/lit_cube.py --smooth --output lit_cube_smooth.ppm
 python examples/python/orbit.py --frames 24 --output-dir orbit_frames
 ```
 
-The demos only require `pyjet3d` and the standard library.  See
-[`examples/python/README.md`](../examples/python/README.md) for options and
+The `examples/python` demos only require `pyjet3d` and the standard library.
+See [`examples/python/README.md`](../examples/python/README.md) for options and
 [`README_RU.md`](../examples/python/README_RU.md) for the Russian version.
+
+PyMars additionally needs `pygame` for its window, input and audio:
+
+```bash
+python -m pip install pyjet3d pygame
+python examples/pymars/pymars.py
+```
+
+It renders at a reduced internal resolution and scales up with pygame, so it
+stays comfortable on modest hardware.  `--headless` renders a scripted run
+without opening a window, which is handy for CI and screenshots.
 
 ## Engine documentation
 

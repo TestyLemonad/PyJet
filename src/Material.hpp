@@ -46,6 +46,20 @@ public:
                                       ///< shifted reflections from feeding water back into itself. Requires a sky gradient.
     ShadingMode shadingMode = ShadingMode::FLAT; ///< Shading model.
     char* name = nullptr;       ///< Optional name; used for `usemtl` matching in OBJ loading.
+    /// Optional embedding-owned diffuse texture.  When non-null it is owned by
+    /// this material and released by convertBorrowedTextureToOwned().  The
+    /// Python binding uses this so a Material owns its Texture like a normal
+    /// Python attribute; native shaders leave it null and keep caller-owned
+    /// textures in `diffuseMap`.
+    Texture* ownedDiffuseMap = nullptr;
+
+    /// @brief Copy a material.
+    ///
+    /// The borrowed `diffuseMap` pointer is copied as-is, but an
+    /// embedding-owned texture is never shared: the copy degrades to a plain
+    /// borrowed reference so one Material cannot free another's texture.
+    Material(const Material& other);
+    Material& operator=(const Material& other);
 
     /// @brief Construct a material.
     /// @param color Base colour in RGB565.
@@ -63,6 +77,21 @@ public:
     /// @param color Base colour in RGB565.
     /// @param alpha Per-material alpha (0..255).
     Material(uint16_t color, uint8_t alpha);
+
+    /// @brief Take ownership of a texture previously assigned by an embedding.
+    ///
+    /// Moves `diffuseMap` into `ownedDiffuseMap` so the material owns the
+    /// storage, then repoints `diffuseMap` at it.  Native engine users never
+    /// call this: their textures are caller-owned and only borrowed.
+    void convertBorrowedTextureToOwned() {
+        if (diffuseMap && !ownedDiffuseMap) {
+            ownedDiffuseMap = diffuseMap;
+            diffuseMap = ownedDiffuseMap;
+        }
+    }
+
+    /// @brief Release an embedding-owned texture, if any.
+    ~Material();
 
     /// @brief Sample the material colour at a UV coordinate.
     /// @param u Fixed-point U.
