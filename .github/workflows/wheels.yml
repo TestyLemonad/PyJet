@@ -26,6 +26,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Writes the version from version.txt into library.json,
+      # library.properties, idf_component.yml and the pyjet3d __version__
+      # fallback. Exits non-zero if a manifest lost its version literal, which
+      # would leave released artifacts inconsistent.
+      - name: Sync version metadata
+        run: python scripts/sync_version.py
+
       - name: Read version.txt
         id: version
         shell: bash
@@ -60,6 +71,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Sync version metadata
+        run: python scripts/sync_version.py
+
       - name: Build wheels
         uses: pypa/cibuildwheel@v3.2.1
         env:
@@ -84,6 +102,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - name: Sync version metadata
+        run: python scripts/sync_version.py
 
       - name: Build and install sdist
         run: |

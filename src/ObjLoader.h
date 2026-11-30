@@ -3,8 +3,11 @@
 #include "Material.hpp"
 #include <cstdio>
 #include <cstring>
+#include <cmath>
 #include <array>
 #include <map>
+#include <string>
+#include <vector>
 #include <algorithm>
 
 #pragma GCC diagnostic push
@@ -37,7 +40,12 @@ using namespace Renderer;
 
         // Read the header
         uint8_t header[54];
-        fread(header, sizeof(uint8_t), 54, file);
+        if (fread(header, sizeof(uint8_t), 54, file) != 54)
+        {
+            printf("Error: Unable to read the BMP header\n");
+            fclose(file);
+            return nullptr;
+        }
 
         // Make sure that it's a 16-bit image
         if (header[28] != 16)
@@ -48,12 +56,25 @@ using namespace Renderer;
         }
 
         // Extract image dimensions
-        int width = header[18] | (header[19] << 8);
-        int height = header[22] | (header[23] << 8);
+        const int width = header[18] | (header[19] << 8);
+        const int height = header[22] | (header[23] << 8);
+        if (width <= 0 || height <= 0)
+        {
+            printf("Error: BMP has invalid dimensions\n");
+            fclose(file);
+            return nullptr;
+        }
 
         // Read the image data
-        uint16_t *data = new uint16_t[width * height];
-        fread(data, sizeof(uint16_t), width * height, file);
+        const size_t pixels = static_cast<size_t>(width) * static_cast<size_t>(height);
+        uint16_t *data = new uint16_t[pixels];
+        if (fread(data, sizeof(uint16_t), pixels, file) != pixels)
+        {
+            printf("Error: BMP pixel data is truncated\n");
+            delete[] data;
+            fclose(file);
+            return nullptr;
+        }
 
         auto texture = new Texture(width, height, data, false, 0, false, TextureAddressMode::WRAP);
 
@@ -71,11 +92,16 @@ using namespace Renderer;
             if (line[0] == 'n' && line[1] == 'e')
             {
                 char materialName[256];
-                if (sscanf(line, "newmtl %255s", materialName) != 1) break;
-                currentMaterial = new Material();
-                currentMaterial->name = strdup(materialName);  // Use strdup to allocate memory for the name
-                materialLibrary->push_back(currentMaterial);
-                printf("Loaded material %s\n", currentMaterial->name);
+                if (sscanf(line, "newmtl %255s", materialName) == 1)
+                {
+                    currentMaterial = new Material();
+                    currentMaterial->name = strdup(materialName);  // Use strdup to allocate memory for the name
+                    materialLibrary->push_back(currentMaterial);
+                    printf("Loaded material %s\n",
+                           currentMaterial->name ? currentMaterial->name : "(unnamed)");
+                }
+                // A malformed "ne..." line is ignored; aborting here used to
+                // discard every material that followed it.
             }
             else if (currentMaterial != nullptr) // Ensure currentMaterial is not null before assigning properties
             {
@@ -135,7 +161,8 @@ using namespace Renderer;
         std::vector<float> tempVertices;
         std::vector<float> tempUVs;
         std::vector<float> tempNormals;
-        std::map<std::array<int,3>,uint16_t> vertexLookup;
+        std::map<std::array<int,4>,uint16_t> vertexLookup;
+        int uniqueFaceCounter = 0; // key tail that isolates faces without normals
         Material *currentMaterial = defaultMaterial;
 
         const float SCALE = (FIXED_POINT_SCALE / 8) * scale;
@@ -150,17 +177,27 @@ using namespace Renderer;
             //Custom: "mt <16-bit hex> <optional 0-255 alpha, default 255>" for material set
             else if (line[0] == 'm' && line[1] == 't' && line[2] == ' ')
             {
-                uint16_t color;
-                uint8_t alpha = 255;
-                sscanf(line, "mt %hx %hhu", &color, &alpha);
-                currentMaterial = new Material(color, alpha);
+                // "mt <rgb565 hex> [alpha]". Previously a malformed line left
+                // `color` uninitialised and still allocated a material from it.
+                unsigned color = 0;
+                unsigned alpha = 255;
+                const int matched = sscanf(line, "mt %x %u", &color, &alpha);
+                if (matched >= 1)
+                {
+                    if (alpha > 255u) alpha = 255u;
+                    currentMaterial = new Material(static_cast<uint16_t>(color),
+                                                  static_cast<uint8_t>(alpha));
+                }
             }
             // "usemtl" handler
             else if (line[0] == 'u' && line[1] == 's')
             {
                 char materialName[256];
-                if (sscanf(line, "usemtl %255s", materialName) != 1) break;
-                if (materialLibrary == nullptr)
+                if (sscanf(line, "usemtl %255s", materialName) != 1)
+                {
+                    // Malformed/useless line: keep loading the rest of the file.
+                }
+                else if (materialLibrary == nullptr)
                 {
                     printf("Warning: Material library not provided, ignoring material\n");
                 }
@@ -169,7 +206,8 @@ using namespace Renderer;
                     bool materialFound = false;
                     for (auto material : *materialLibrary)
                     {
-                        if (strcmp(material->name, materialName) == 0)
+                        if (material && material->name &&
+                            strcmp(material->name, materialName) == 0)
                         {
                             currentMaterial = material;
                             materialFound = true;
@@ -182,7 +220,9 @@ using namespace Renderer;
                         printf("Available materials are:\n");
                         for (auto material : *materialLibrary)
                         {
-                            printf("  %s\n", material->name);
+                            printf("  %s\n",
+                                   (material && material->name) ? material->name
+                                                               : "(unnamed)");
                         }
                     }
                 }
@@ -210,77 +250,163 @@ using namespace Renderer;
                 tempNormals.push_back(y);
                 tempNormals.push_back(z);
             }
-            else if (line[0] == 'f')
+            else if (line[0] == 'f' && (line[1] == ' ' || line[1] == '\t'))
             {
-                int vertices[4][3] = {0}; // Array to store up to 4 vertices (v/t/n format)
-                int numVertices = 0;
+                // Face corners may be written as "v", "v/vt", "v//vn" or
+                // "v/vt/vn", and every index may be negative (relative to the
+                // data seen so far). The previous parser only accepted
+                // "v/vt/vn" with positive indices, silently dropping whole
+                // meshes authored in any of the other common styles.
+                struct FaceCorner { int v; int t; int n; bool hasT; bool hasN; };
+                std::vector<FaceCorner> corners;
                 const char* ptr = line + 1;
-                
-                // Skip whitespace
-                while (*ptr == ' ') ptr++;
-                
-                // Parse up to 4 vertices
-                for (int i = 0; i < 4 && *ptr && *ptr != '\n'; i++) {
-                    if (sscanf(ptr, "%d/%d/%d", &vertices[i][0], &vertices[i][1], &vertices[i][2]) == 3) {
-                        numVertices++;
-                        // Skip to next vertex
-                        while (*ptr && *ptr != ' ' && *ptr != '\n') ptr++;
-                        while (*ptr == ' ') ptr++;
-                    }
-                }
 
-                // Function to create and add a vertex
-                auto createVertex = [&](int v, int t, int n) -> Object::Vertex {
-                    Object::Vertex vert;
-                    vert.position = {
-                        (int32_t)(tempVertices[(v - 1) * 3] * SCALE),
-                        (int32_t)(tempVertices[(v - 1) * 3 + 1] * SCALE),
-                        (int32_t)(tempVertices[(v - 1) * 3 + 2] * SCALE)
-                    };
-                    vert.uv = {
-                        (int32_t)(tempUVs[(t - 1) * 2] * FIXED_POINT_SCALE),
-                        (int32_t)(tempUVs[(t - 1) * 2 + 1] * FIXED_POINT_SCALE)
-                    };
-                    // Lighting needs per-vertex normals in fixed-point with
-                    // magnitude FIXED_POINT_SCALE. Without this assignment
-                    // every imported model lit only by ambient (Lambert's
-                    // dot product is always 0 for a zero-length normal),
-                    // which is why ship faces never changed colour with
-                    // orientation regardless of how the directional light
-                    // was configured.
-                    if (n > 0 && (size_t)(n * 3) <= tempNormals.size()) {
-                        vert.normal = {
-                            (int32_t)(tempNormals[(n - 1) * 3]     * FIXED_POINT_SCALE),
-                            (int32_t)(tempNormals[(n - 1) * 3 + 1] * FIXED_POINT_SCALE),
-                            (int32_t)(tempNormals[(n - 1) * 3 + 2] * FIXED_POINT_SCALE)
-                        };
-                    }
-                    return vert;
+                const int vertexCount = static_cast<int>(tempVertices.size() / 3);
+                const int uvCount     = static_cast<int>(tempUVs.size() / 2);
+                const int normalCount = static_cast<int>(tempNormals.size() / 3);
+                auto resolveIndex = [](int index, int count) {
+                    if (index == 0) return 0;
+                    return index < 0 ? count + index + 1 : index;
                 };
 
-                if (numVertices >= 3) {
-                    bool valid=true;
-                    for(int i=0;i<numVertices;++i) {
-                        const int v=vertices[i][0],t=vertices[i][1],n=vertices[i][2];
-                        valid &= v>0 && size_t(v)<=tempVertices.size()/3 &&
-                            t>0 && size_t(t)<=tempUVs.size()/2 && n>0 && size_t(n)<=tempNormals.size()/3;
+                bool parsed = true;
+                while (parsed)
+                {
+                    while (*ptr == ' ' || *ptr == '\t' || *ptr == '\r') ++ptr;
+                    if (!*ptr || *ptr == '\n' || *ptr == '#') break;
+
+                    const char* end = ptr;
+                    while (*end && *end != ' ' && *end != '\t' && *end != '\n' && *end != '\r') ++end;
+                    const std::string token(ptr, end);
+                    ptr = end;
+
+                    int v = 0, t = 0, n = 0;
+                    int matched = sscanf(token.c_str(), "%d/%d/%d", &v, &t, &n);
+                    bool hasT = matched >= 2;
+                    bool hasN = matched >= 3;
+                    if (matched < 2 && sscanf(token.c_str(), "%d//%d", &v, &n) == 2)
+                    {
+                        hasT = false; hasN = true;
                     }
-                    if(valid) {
-                        uint16_t face[4];
-                        for(int i=0;i<numVertices;++i) {
-                            const std::array<int,3> key{vertices[i][0],vertices[i][1],vertices[i][2]};
-                            auto found=vertexLookup.find(key);
-                            if(found!=vertexLookup.end()) face[i]=found->second;
-                            else {
-                                if(obj->vertices.size()>=65536) {valid=false;break;}
-                                face[i]=uint16_t(obj->vertices.size());
-                                obj->addVertex(createVertex(key[0],key[1],key[2]));
-                                vertexLookup.emplace(key,face[i]);
-                            }
+                    else if (matched < 2 && sscanf(token.c_str(), "%d/%d", &v, &t) == 2)
+                    {
+                        hasT = true; hasN = false;
+                    }
+                    else if (matched < 2 && sscanf(token.c_str(), "%d", &v) != 1)
+                    {
+                        parsed = false;
+                        break;
+                    }
+
+                    v = resolveIndex(v, vertexCount);
+                    if (hasT) t = resolveIndex(t, uvCount);
+                    if (hasN) n = resolveIndex(n, normalCount);
+                    if (v < 1 || v > vertexCount ||
+                        (hasT && (t < 1 || t > uvCount)) ||
+                        (hasN && (n < 1 || n > normalCount)))
+                    {
+                        parsed = false;
+                        break;
+                    }
+                    corners.push_back({v, t, n, hasT, hasN});
+                }
+
+                if (parsed && corners.size() >= 3)
+                {
+                    // A face without authored normals gets its own copy of the
+                    // corners so that the computed flat normal cannot leak into
+                    // a neighbouring face through a shared vertex.
+                    const bool needsNormals =
+                        std::any_of(corners.begin(), corners.end(),
+                                    [](const FaceCorner& c) { return !c.hasN; });
+                    const int uniqueFace = needsNormals ? ++uniqueFaceCounter : 0;
+
+                    std::vector<uint16_t> face;
+                    face.reserve(corners.size());
+                    bool valid = true;
+                    for (const FaceCorner& c : corners)
+                    {
+                        const std::array<int, 4> key{c.v, c.hasT ? c.t : 0,
+                                                     c.hasN ? c.n : 0, uniqueFace};
+                        auto found = vertexLookup.find(key);
+                        if (found != vertexLookup.end())
+                        {
+                            face.push_back(found->second);
+                            continue;
                         }
-                        if(valid) {
-                            obj->addTriangle(face[0],face[1],face[2],currentMaterial);
-                            if(numVertices==4) obj->addTriangle(face[0],face[2],face[3],currentMaterial);
+                        if (obj->vertices.size() >= 65536) { valid = false; break; }
+
+                        Object::Vertex vert;
+                        vert.position = {
+                            (int32_t)(tempVertices[(c.v - 1) * 3]     * SCALE),
+                            (int32_t)(tempVertices[(c.v - 1) * 3 + 1] * SCALE),
+                            (int32_t)(tempVertices[(c.v - 1) * 3 + 2] * SCALE)
+                        };
+                        if (c.hasT)
+                        {
+                            vert.uv = {
+                                (int32_t)(tempUVs[(c.t - 1) * 2]     * FIXED_POINT_SCALE),
+                                (int32_t)(tempUVs[(c.t - 1) * 2 + 1] * FIXED_POINT_SCALE)
+                            };
+                        }
+                        // Lighting needs per-vertex normals in fixed-point with
+                        // magnitude FIXED_POINT_SCALE. Without this assignment
+                        // every imported model lit only by ambient (Lambert's
+                        // dot product is always 0 for a zero-length normal),
+                        // which is why ship faces never changed colour with
+                        // orientation regardless of how the directional light
+                        // was configured.
+                        if (c.hasN)
+                        {
+                            vert.normal = {
+                                (int32_t)(tempNormals[(c.n - 1) * 3]     * FIXED_POINT_SCALE),
+                                (int32_t)(tempNormals[(c.n - 1) * 3 + 1] * FIXED_POINT_SCALE),
+                                (int32_t)(tempNormals[(c.n - 1) * 3 + 2] * FIXED_POINT_SCALE)
+                            };
+                        }
+                        const uint16_t index = static_cast<uint16_t>(obj->vertices.size());
+                        obj->addVertex(vert);
+                        vertexLookup.emplace(key, index);
+                        face.push_back(index);
+                    }
+
+                    if (valid)
+                    {
+                        // Fill in a face normal for corners that arrived without
+                        // one (only the still-zero normals are touched).
+                        auto assignMissingNormals = [&](uint16_t a, uint16_t b, uint16_t c) {
+                            Object::Vertex& va = obj->vertices[a];
+                            Object::Vertex& vb = obj->vertices[b];
+                            Object::Vertex& vc = obj->vertices[c];
+                            const bool aMissing = !va.normal.x && !va.normal.y && !va.normal.z;
+                            const bool bMissing = !vb.normal.x && !vb.normal.y && !vb.normal.z;
+                            const bool cMissing = !vc.normal.x && !vc.normal.y && !vc.normal.z;
+                            if (!aMissing && !bMissing && !cMissing) return;
+                            const int64_t ux = (int64_t)vb.position.x - va.position.x;
+                            const int64_t uy = (int64_t)vb.position.y - va.position.y;
+                            const int64_t uz = (int64_t)vb.position.z - va.position.z;
+                            const int64_t wx = (int64_t)vc.position.x - va.position.x;
+                            const int64_t wy = (int64_t)vc.position.y - va.position.y;
+                            const int64_t wz = (int64_t)vc.position.z - va.position.z;
+                            const double nx = (double)uy * wz - (double)uz * wy;
+                            const double ny = (double)uz * wx - (double)ux * wz;
+                            const double nz = (double)ux * wy - (double)uy * wx;
+                            const double magnitude = std::sqrt(nx * nx + ny * ny + nz * nz);
+                            if (!(magnitude > 0.0)) return;
+                            const double scaleToUnit = (double)FIXED_POINT_SCALE / magnitude;
+                            const Vector3 normal((int32_t)std::llround(nx * scaleToUnit),
+                                                 (int32_t)std::llround(ny * scaleToUnit),
+                                                 (int32_t)std::llround(nz * scaleToUnit));
+                            if (aMissing) va.normal = normal;
+                            if (bMissing) vb.normal = normal;
+                            if (cMissing) vc.normal = normal;
+                        };
+
+                        for (size_t i = 1; i + 1 < face.size(); ++i)
+                        {
+                            obj->addTriangle(face[0], face[i], face[i + 1], currentMaterial);
+                            if (needsNormals)
+                                assignMissingNormals(face[0], face[i], face[i + 1]);
                         }
                     }
                 }
@@ -305,12 +431,17 @@ using namespace Renderer;
         }
 
         fseek(file, 0, SEEK_END);
-        long fileSize = ftell(file);
+        const long fileSize = ftell(file);
         fseek(file, 0, SEEK_SET);
+        if (fileSize <= 0)
+        {
+            fclose(file);
+            return nullptr;
+        }
 
         char *fileData = new char[fileSize + 1];
-        fread(fileData, 1, fileSize, file);
-        fileData[fileSize] = 0;
+        const size_t read = fread(fileData, 1, (size_t)fileSize, file);
+        fileData[read] = 0;
 
         fclose(file);
 

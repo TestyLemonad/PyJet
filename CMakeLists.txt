@@ -1,5 +1,25 @@
 cmake_minimum_required(VERSION 3.15)
-project(pyjet CXX C)
+
+# The project version comes from version.txt so CMake consumers (and any
+# generated package metadata) agree with setup.py, the PlatformIO/Arduino/IDF
+# manifests and the Python fallback. A missing or unparsable file must not
+# break embedded builds, so fall back to 0.0.0 and let the version-sync
+# workflow flag the drift. [.] is used instead of \. so the pattern needs no
+# escaping: CMake regexes are processed once for escapes before matching.
+set(PYJET_VERSION "0.0.0")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/version.txt")
+    file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/version.txt" PYJET_VERSION_LINE LIMIT_COUNT 1)
+    string(STRIP "${PYJET_VERSION_LINE}" PYJET_VERSION_LINE)
+    if(PYJET_VERSION_LINE MATCHES "^v?([0-9]+[.][0-9]+[.][0-9]+)")
+        # CMAKE_MATCH_1 drops any pre-release/build suffix that project() would
+        # reject, keeping the numeric major.minor.patch.
+        set(PYJET_VERSION "${CMAKE_MATCH_1}")
+    else()
+        message(WARNING "version.txt does not hold a version like v0.3.2; using ${PYJET_VERSION}")
+    endif()
+endif()
+
+project(pyjet VERSION "${PYJET_VERSION}" LANGUAGES CXX C)
 
 # --- Option 1: ESP-IDF component (embedded Jet, no Python bindings) ---
 if(COMMAND idf_component_register)

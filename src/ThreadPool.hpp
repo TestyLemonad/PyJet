@@ -128,8 +128,11 @@ private:
                 std::unique_lock<std::mutex> lock(mutex_);
                 cv_.wait(lock, [this] { return stopped_ || !tasks_.empty(); });
                 if (stopped_ && tasks_.empty()) return;
-                task = std::move(tasks_.front());
-                tasks_.erase(tasks_.begin());
+                // LIFO pop: the batch tasks are independent, so order does
+                // not matter and this avoids the O(n) erase-from-front
+                // shift (plus the pointer churn) on every task.
+                task = std::move(tasks_.back());
+                tasks_.pop_back();
             }
             task();
         }

@@ -1,6 +1,7 @@
 #ifndef TEXTURE_HPP
 #define TEXTURE_HPP
 
+#include <cmath>
 #include <cstdint>
 #include <vector>
 #include "Shader.hpp"
@@ -70,7 +71,14 @@ namespace Renderer
         /// @param fps     How many palette entries to advance per second.
         inline void advancePalette(float dt, float fps) {
             if (paletteSize <= 0) return;
-            paletteOffset = (paletteOffset + (int)(dt * fps + 0.5f)) % paletteSize;
+            if (!std::isfinite(dt) || !std::isfinite(fps)) return;
+            // 64-bit intermediate: a long frame hitch (or a huge dt) would
+            // overflow int, and a negative step used to leave paletteOffset
+            // negative, which indexed palette[] out of bounds.
+            const long long steps = std::llround(static_cast<double>(dt) * fps);
+            const long long wrapped =
+                (static_cast<long long>(paletteOffset) + steps) % paletteSize;
+            paletteOffset = static_cast<int>(wrapped < 0 ? wrapped + paletteSize : wrapped);
         }
     };
 

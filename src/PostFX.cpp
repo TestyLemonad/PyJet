@@ -103,19 +103,27 @@ static void crtSpan(
 #endif
 
 PostFX::PostFX(int screenWidth, int screenHeight)
-    : screenWidth(screenWidth), screenHeight(screenHeight) {
+    : screenWidth(screenWidth > 0 ? screenWidth : 0),
+      screenHeight(screenHeight > 0 ? screenHeight : 0) {
+    // size_t arithmetic: a 32-bit int product would wrap (and under-allocate)
+    // for a very large framebuffer.
+    [[maybe_unused]] const size_t pixelCount =
+        static_cast<size_t>(this->screenWidth) * static_cast<size_t>(this->screenHeight);
     #if POSTFX_BLOOM
-    bloomBuffer = new uint16_t[screenWidth * screenHeight];
-    bloomTemp   = new uint16_t[screenWidth * screenHeight];
+    bloomBuffer = new uint16_t[pixelCount];
+    bloomTemp   = new uint16_t[pixelCount];
     #endif
     #if POSTFX_MOTION_BLUR
-    previousFrame = new uint16_t[screenWidth * screenHeight];
-    memset(previousFrame, 0, screenWidth * screenHeight * sizeof(uint16_t));
+    previousFrame = new uint16_t[pixelCount];
+    memset(previousFrame, 0, pixelCount * sizeof(uint16_t));
+    #endif
+    #if POSTFX_CHROMATIC
+    chromaticTemp = new uint16_t[pixelCount];
     #endif
     #if POSTFX_ANTIALIASING
     // 4 int16s per column: r, g, b, lum. Reused across rows so each
     // framebuffer pixel is unpacked exactly once per FXAA pass.
-    fxaaTopRow = new int16_t[screenWidth * 4];
+    fxaaTopRow = new int16_t[pixelCount * 4];
     #endif
 }
 
@@ -134,6 +142,12 @@ PostFX::~PostFX() {
     if (previousFrame) {
         delete[] previousFrame;
         previousFrame = nullptr;
+    }
+    #endif
+    #if POSTFX_CHROMATIC
+    if (chromaticTemp) {
+        delete[] chromaticTemp;
+        chromaticTemp = nullptr;
     }
     #endif
     #if POSTFX_ANTIALIASING
@@ -277,7 +291,7 @@ void PostFX::applyBloom(uint16_t* framebuffer) {
     // additive splatter (which clipped per accumulation step) but matches
     // the same overall radius/intensity at the default settings.
     constexpr int BLOOM_RADIUS = 3;
-    constexpr int BLOOM_WINDOW = BLOOM_RADIUS * 2 + 1; // 7
+    [[maybe_unused]] constexpr int BLOOM_WINDOW = BLOOM_RADIUS * 2 + 1; // 7
     const int W = screenWidth;
     const int H = screenHeight;
 
@@ -434,44 +448,47 @@ void PostFX::applyMotionBlur(uint16_t* framebuffer) {
         int b = ((current & 0x1F) * (100 - MOTION_BLUR_STRENGTH) + 
                 (prev & 0x1F) * MOTION_BLUR_STRENGTH) / 100;
         
-        framebuffer[i] = (r << 11) | (g << 5) | b;
+        framebuffer[i] = (uint16_t)((r << 11) | (g << 5) | b);
+        // Keep the *unblurred* frame for the next call. Storing the blended
+        // result made every frame feed on its own output, so a bright pixel
+        // smeared indefinitely instead of trailing for one frame.
+        previousFrame[i] = current;
     }
-    
-    // Store current frame for next frame's blur
-    memcpy(previousFrame, framebuffer, screenWidth * screenHeight * sizeof(uint16_t));
     #endif
 }
 
 void PostFX::applyChromatic(uint16_t* framebuffer) {
     #if POSTFX_CHROMATIC
-    // We'll need a temporary buffer to avoid artifacts
-    uint16_t* temp = new uint16_t[screenWidth * screenHeight];
-    memcpy(temp, framebuffer, screenWidth * screenHeight * sizeof(uint16_t));
-    
-    for (int y = 0; y < screenHeight; y++) {
-        for (int x = 0; x < screenWidth; x++) {
-            uint16_t pixel = temp[y * screenWidth + x];
-            int r = (pixel >> 11) & 0x1F;
-            int g = (pixel >> 5) & 0x3F;
-            int b = pixel & 0x1F;
-            
-            // Offset red and blue channels
-            int rx = x + CHROMATIC_OFFSET;
-            int bx = x - CHROMATIC_OFFSET;
-            
-            if (rx < screenWidth)
-                framebuffer[y * screenWidth + x] = ((r << 11) | (g << 5) | b);
-            if (bx >= 0)
-                framebuffer[y * screenWidth + x] |= b;
+    if (!framebuffer || !chromaticTemp) return;
+    if (screenWidth <= 0 || screenHeight <= 0) return;
+    const int W = screenWidth;
+    const int H = screenHeight;
+    const size_t bytes = static_cast<size_t>(W) * static_cast<size_t>(H) * sizeof(uint16_t);
+    memcpy(chromaticTemp, framebuffer, bytes);
+
+    // Split the colour channels horizontally: red is sampled from the right,
+    // blue from the left, green stays centred. The previous implementation
+    // computed rx/bx but never used them, so it only re-wrote each pixel and
+    // OR'd blue in twice - no visible aberration at all.
+    for (int y = 0; y < H; ++y) {
+        const uint16_t* src = chromaticTemp + static_cast<size_t>(y) * W;
+        uint16_t* dst = framebuffer + static_cast<size_t>(y) * W;
+        for (int x = 0; x < W; ++x) {
+            const int rx = std::min(std::max(x + CHROMATIC_OFFSET, 0), W - 1);
+            const int bx = std::min(std::max(x - CHROMATIC_OFFSET, 0), W - 1);
+            const int r = (src[rx] >> 11) & 0x1F;
+            const int g = (src[x] >> 5) & 0x3F;
+            const int b = src[bx] & 0x1F;
+            dst[x] = static_cast<uint16_t>((r << 11) | (g << 5) | b);
         }
     }
-    
-    delete[] temp;
     #endif
 }
 
 void PostFX::applyPixelate(uint16_t* framebuffer) {
     #if POSTFX_PIXELATE
+    // A zero (or negative) block size used to loop forever on x += 0.
+    if (PIXELATE_SIZE <= 0 || !framebuffer) return;
     for (int y = 0; y < screenHeight; y += PIXELATE_SIZE) {
         for (int x = 0; x < screenWidth; x += PIXELATE_SIZE) {
             // Sample the center pixel of the block

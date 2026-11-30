@@ -253,6 +253,12 @@ public:
     /// @}
 
 private:
+    // Emissive stand-in for triangles whose lighting was pre-baked
+    // (Object::bakeFlatLighting). Per Scene, not global, so independent
+    // Scenes can render concurrently. Declared first to match the
+    // constructor's initialiser order.
+    Material bakedMaterial;
+
     // UVs are immutable mesh attributes, not transformed attributes. Keep
     // them out of the scratch vertices and the common triangle queue.
     struct PipelineVertex {

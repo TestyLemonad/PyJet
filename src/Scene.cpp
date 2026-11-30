@@ -85,22 +85,24 @@ template<class T> struct TransformScratchAllocator {
 #endif
 
 
-// Static emissive material used to render triangles whose lighting has been
+// Emissive material used to render triangles whose lighting has been
 // pre-baked into Triangle::bakedColor.  The colour field is overwritten
 // per-triangle before emitTri() is called; all other fields are constant.
-static Material s_bakedMat;
-static bool     s_bakedMatInit = false;
-static void initBakedMat() {
-    if (s_bakedMatInit) return;
-    s_bakedMat.diffuseMap  = nullptr;
-    s_bakedMat.shader      = nullptr;
-    s_bakedMat.emissive    = true;
-    s_bakedMat.alpha       = 255;
-    s_bakedMat.diffuse     = 0;
-    s_bakedMat.specular    = 0;
-    s_bakedMat.shadingMode = ShadingMode::FLAT;
-    s_bakedMat.name        = nullptr;
-    s_bakedMatInit = true;
+//
+// It lives in the Scene (not in a file-scope static): two Scenes may be
+// rendered concurrently from different threads, and a shared material would
+// leak one scene's baked colour into the other's triangles.
+static Material makeBakedMaterial() {
+    Material mat(0xFFFF);
+    mat.diffuseMap  = nullptr;
+    mat.shader      = nullptr;
+    mat.emissive    = true;
+    mat.alpha       = 255;
+    mat.diffuse     = 0;
+    mat.specular    = 0;
+    mat.shadingMode = ShadingMode::FLAT;
+    mat.name        = nullptr;
+    return mat;
 }
 
 #if LIGHTING
@@ -300,10 +302,10 @@ bool Scene::cullObject(Object* obj, const Vector3& relativeCentre, int32_t maxEx
 }
 
 Scene::Scene(uint16_t* framebuffer, uint16_t* zBuffer, int screenWidth, int screenHeight)
-    : camera(nullptr), directionalLight(nullptr), ambientLight(nullptr),
+    : bakedMaterial(makeBakedMaterial()),
+      camera(nullptr), directionalLight(nullptr), ambientLight(nullptr),
       framebuffer(framebuffer), zBuffer(zBuffer), screenWidth(screenWidth), screenHeight(screenHeight), scanlinesUpdated(nullptr) {
     initializeTrigTables();
-    initBakedMat();
     renderer = new Rasterizer(framebuffer, screenWidth, screenHeight, zBuffer);
     postFX = new PostFX(screenWidth, screenHeight);
 }
@@ -325,6 +327,9 @@ void Scene::setFramebuffer(uint16_t *newBuffer) {
 
 void Scene::resize(uint16_t* newFramebuffer, uint16_t* newZBuffer,
                    int newWidth, int newHeight) {
+    // A non-positive size cannot be rendered; keep the previous layout rather
+    // than dividing by zero in the projection/clear paths later on.
+    if (newWidth <= 0 || newHeight <= 0) return;
     framebuffer  = newFramebuffer;
     zBuffer      = newZBuffer;
     screenWidth  = newWidth;
@@ -506,7 +511,7 @@ void Scene::clearBuffersImpl(int yStart, int yEnd) {
             }
         }
         #if Z_BUFFERING
-        if (renderer->isDepthTestingEnabled()) {
+        if (renderer->isDepthTestingEnabled() && zBuffer != nullptr) {
             const int stride = ZBUFFER_STRIDE(screenWidth);
             memset(zBuffer + yStart * stride, 0xFF,
                    (size_t)(yEnd - yStart) * stride * sizeof(uint16_t));
@@ -533,7 +538,7 @@ void Scene::clearBuffersImpl(int yStart, int yEnd) {
             #endif
             jet_fill_rgb565(lineStart, (size_t)rowPixels, lineColor);
             #if Z_BUFFERING
-            if (renderer->isDepthTestingEnabled()) {
+            if (renderer->isDepthTestingEnabled() && zBuffer != nullptr) {
                 #if HALF_WIDTH_BUFFERS
                 // Depth rows always use full screen Y, even with packed colour fields.
                 memset(zBuffer + y * ZBUFFER_STRIDE(screenWidth), 0xFF,
@@ -577,7 +582,7 @@ void Scene::clearBuffersImpl(int yStart, int yEnd) {
             }
         }
         #if Z_BUFFERING
-        if (renderer->isDepthTestingEnabled()) {
+        if (renderer->isDepthTestingEnabled() && zBuffer != nullptr) {
             #if HALF_WIDTH_BUFFERS
             const int zStride = ZBUFFER_STRIDE(screenWidth);
             #else
@@ -1233,12 +1238,15 @@ void Scene::drawSprites() {
 }
 
 void Scene::getStatistics(int& objectCount, int& triangleCount, int& vertexCount) {
-    objectCount = static_cast<int>(objects.size());
+    // Only enabled objects count: triangle/vertex totals below skip disabled
+    // meshes, and the header documents this as "number of enabled objects".
+    objectCount = 0;
     triangleCount = 0;
     vertexCount = 0;
 
     for (const auto& obj : objects) {
-        if (!obj->enabled) continue;
+        if (!obj || !obj->enabled) continue;
+        ++objectCount;
 #if JET_MESH_INSTANCING
         triangleCount += static_cast<int>(obj->triangleCount());
         vertexCount += static_cast<int>(obj->vertexCount());
@@ -1267,14 +1275,18 @@ void PERF_CRITICAL Scene::renderObject(Object* obj,
     if (!meshSource) meshSource = obj;
 
     // Reusable scratch buffers — kept across calls so we don't pay for a
-    // heap alloc per object per frame. Renderer is single-threaded
-    // (one render task), so plain static is fine here. PipelineVertex keeps
-    // only transformed attributes; mesh UVs are fetched for visible textured
-    // faces below. The loop writes every live field, with no upfront copy.
+    // heap alloc per object per frame. They must be *per thread*: the Python
+    // binding releases the GIL around render(), so two threads may drive two
+    // independent Scenes at once. A plain function-static would let them
+    // scribble over each other's transformed vertex stream. Single-task
+    // embedded builds keep the plain static (and therefore the S3 internal-RAM
+    // allocator) to avoid TLS overhead.
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
     static std::vector<PipelineVertex, TransformScratchAllocator<PipelineVertex>> transformedVertices;
-#else
+#elif defined(CONFIG_IDF_TARGET_ESP32)
     static std::vector<PipelineVertex> transformedVertices;
+#else
+    static thread_local std::vector<PipelineVertex> transformedVertices;
 #endif
 #if JET_MESH_INSTANCING
 
@@ -1683,7 +1695,7 @@ void PERF_CRITICAL Scene::renderObject(Object* obj,
     constexpr size_t CachedTriangleSortMin = 64;
     struct TriangleSortKey { int32_t depth; uint32_t index; };
 #if JET_MESH_INSTANCING
-    static std::vector<uint32_t> triangleOrder;
+    static thread_local std::vector<uint32_t> triangleOrder;
     const TriangleSortKey* sortedTriangleKeys = nullptr;
 #endif
     if (meshSource->triangles.size() < CachedTriangleSortMin) {
@@ -1710,7 +1722,7 @@ void PERF_CRITICAL Scene::renderObject(Object* obj,
     } else {
     // Calculate each exact signed average once. Comparisons then read two
     // compact keys instead of gathering six transformed vertex depths.
-    static std::vector<TriangleSortKey> triangleKeys;
+    static thread_local std::vector<TriangleSortKey> triangleKeys;
     triangleKeys.resize(meshSource->triangles.size());
     for (size_t i=0; i<triangleKeys.size(); ++i) {
         const auto& t = meshSource->triangles[i];
@@ -1977,8 +1989,8 @@ void PERF_CRITICAL Scene::renderObject(Object* obj,
             (triangleMaterials ? triangleMaterials[sourceIndex] : nullptr);
         Material* effectiveMat=replacement ? replacement : triangle.material;
         if (triangle.colorBaked && !replacement) {
-            s_bakedMat.color=triangle.bakedColor;
-            effectiveMat=&s_bakedMat;
+            bakedMaterial.color=triangle.bakedColor;
+            effectiveMat=&bakedMaterial;
         }
 #endif // JET_MESH_INSTANCING
         if (outMask == 0 && farMask == 0) {       // fast path: fully inside
@@ -1986,8 +1998,8 @@ void PERF_CRITICAL Scene::renderObject(Object* obj,
 #else
             Material* effectiveMat = triangle.material;
             if (triangle.colorBaked) {
-                s_bakedMat.color = triangle.bakedColor;
-                effectiveMat = &s_bakedMat;
+                bakedMaterial.color = triangle.bakedColor;
+                effectiveMat = &bakedMaterial;
             }
 #endif // JET_MESH_INSTANCING
             JET_EMIT_TRI(vA, vB, vC, effectiveMat,
@@ -2060,7 +2072,7 @@ void PERF_CRITICAL Scene::renderObject(Object* obj,
 #if JET_MESH_INSTANCING
 #else
         Material* effectiveMat = triangle.material;
-        if (triangle.colorBaked) { s_bakedMat.color = triangle.bakedColor; effectiveMat = &s_bakedMat; }
+        if (triangle.colorBaked) { bakedMaterial.color = triangle.bakedColor; effectiveMat = &bakedMaterial; }
 #endif // JET_MESH_INSTANCING
         for (int i = 1; i + 1 < polyN; ++i) {
             JET_EMIT_TRI(poly[0], poly[i], poly[i+1], effectiveMat, &poly[0].uv, &poly[i].uv, &poly[i+1].uv);

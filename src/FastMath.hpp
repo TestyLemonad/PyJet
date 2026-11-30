@@ -25,13 +25,6 @@ extern "C"
 
 namespace FastMath
 {
-    inline int64_t initialEstimate(int64_t value)
-    {
-        // Provide an initial rough estimate for the inverse sqrt using bit shifting or a lookup table
-        // Example: use a bit-shifting heuristic or simple fixed-point estimation
-        return 1 << 16; // Placeholder value; replace with a better estimate
-    }
-
     inline int64_t PERF_CRITICAL approximateSqrt(int64_t value)
     {
         if (value <= 0) return 0;
@@ -51,10 +44,22 @@ namespace FastMath
         return static_cast<int64_t>(std::sqrt(static_cast<double>(value)));
     }
 
+    /**
+     * @brief Square root of a Q(shift) fixed-point value, still in Q(shift).
+     *
+     * For a stored value `v` the represented number is `v / 2^shift`, so the
+     * Q(shift) square root is `sqrt(v / 2^shift) * 2^shift == sqrt(v * 2^shift)`.
+     *
+     * The previous implementation divided by `value >> (shift + 4)`, which is
+     * zero for any value below 2^(shift+4) (e.g. every value < 16384 with the
+     * usual shift of 10) and therefore raised SIGFPE; its Newton refinement
+     * also converged to a result 2^shift too small.
+     */
     inline int64_t initialEstimateFixedPoint(int64_t value, int32_t fixedPointShift)
     {
-        // Provide an initial rough estimate for the square root using bit shifting or a lookup table
-        return value > 0 ? (1 << (fixedPointShift + 8)) / (value >> (fixedPointShift + 4)) : 1 << (fixedPointShift / 2); // Better initial estimate to reduce flickering
+        if (value <= 0) return 0;
+        const double scaled = std::ldexp(static_cast<double>(value), fixedPointShift);
+        return static_cast<int64_t>(std::sqrt(scaled));
     }
 
     inline int64_t approximateInverseSqrt(int64_t value)
@@ -68,11 +73,10 @@ namespace FastMath
 
     inline int64_t approximateSqrtFixedPoint(int64_t value, int32_t fixedPointShift)
     {
-        // Use a simplified method to find the approximate square root in fixed-point
-        int64_t approx = initialEstimateFixedPoint(value, fixedPointShift); // Initial estimate from a LUT or bit-shifting trick
-        // Optional refinement to improve precision
-        approx = (approx + (value >> fixedPointShift) / approx) >> 1;
-        return approx;
+        // The floating-point estimate is already within one unit, so no
+        // Newton refinement is needed (the old refinement divided by `approx`,
+        // which is 0 for value <= 0).
+        return initialEstimateFixedPoint(value, fixedPointShift);
     }
 
     /**

@@ -280,8 +280,8 @@ void RGB565ConstantBlend::prepare(uint16_t solidColor, uint8_t a, bool constantB
 }
 void PERF_CRITICAL RGB565ConstantBlend::blend(uint16_t* dst, const uint16_t* src, int count) const {
     if (count <= 0) return;
-    const uint16_t* input = background ? src : dst;
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
+    const uint16_t* input = background ? src : dst;
     const auto s = (uintptr_t)input, d = (uintptr_t)dst;
     // Equal alignment permits direct vector loads. Forward feedback and
     // mismatched alignment use the existing helper with its scalar guards.

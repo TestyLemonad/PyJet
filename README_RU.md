@@ -241,7 +241,24 @@ python -m build --wheel
 ```
 
 Версия релиза хранится в [`version.txt`](version.txt) одной строкой, например
-`v0.3.0`. Пуш, меняющий этот файл в `main`, запускает релизный workflow:
+`v0.3.2`. Это единственное место, где версия правится вручную: нескольким
+системам сборки нужна её обычная копия, и
+[`scripts/sync_version.py`](scripts/sync_version.py) записывает их за вас.
+
+```bash
+python scripts/sync_version.py           # обновить все манифесты
+python scripts/sync_version.py --check   # только проверить (режим CI)
+```
+
+Скрипт обновляет манифесты PlatformIO (`library.json`), Arduino
+(`library.properties`) и ESP-IDF (`idf_component.yml`), а также fallback
+`pyjet3d.__version__` в `src/pyjet3d/__init__.py`; CMake и `setup.py` читают
+`version.txt` напрямую, а `pyproject.toml` берёт версию из `setup.py`. Если в
+пул-реквесте какая-то копия устарела, workflow `version-sync` падает; пуш в
+`main`, меняющий `version.txt`, позволяет этому workflow автоматически
+закоммитить синхронизированные копии.
+
+Пуш, меняющий `version.txt` в `main`, также запускает релизный workflow:
 собираются колёса для Linux, Windows и macOS, создаётся или обновляется
 соответствующий GitHub-релиз с прикреплёнными колёсами, а затем они
 публикуются на PyPI. Подробности — в

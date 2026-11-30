@@ -12,7 +12,20 @@ int main() {
  assert(std::abs(pool.pool[0].pos.y-(first.pos.y+pool.pool[0].vel.y*.01f))<.001f);
  pool.update(10);assert(pool.activeCount()==0);pool.emitWaterSplash({0,0,200},{0,1,0},{1,0,0},{0,1,0},1000,600);assert(pool.activeCount()==200);
  for(const auto& p:pool.pool)assert(p.kind==ParticleKind::Splash && p.maxLife>0 && p.life==p.maxLife);
- constexpr int w=96,h=64,stride=w/2,count=stride*h/2;std::vector<uint16_t> pixels(count+16,0xbeef);
+ // The framebuffer layout follows the compile-time configuration: with
+ // HALF_WIDTH_BUFFERS/FIELD_BUFFERS the buffer is packed to w/2 x h/2,
+ // otherwise one uint16_t per pixel at full size.
+#if HALF_WIDTH_BUFFERS
+ constexpr int w=96,h=64,stride=w/2;
+#else
+ constexpr int w=96,h=64,stride=w;
+#endif
+#if FIELD_BUFFERS
+ constexpr int count=stride*h/2;
+#else
+ constexpr int count=stride*h;
+#endif
+ std::vector<uint16_t> pixels(count+16,0xbeef);
  Scene scene(pixels.data(),nullptr,w,h);Camera camera;camera.setFOV(58.f,w);camera.nearPlane=40;camera.farPlane=4000;
  scene.setCamera(&camera);scene.getRenderer()->interlacedMode=true;scene.setBackcolor(0x3064);scene.setClearBuffer(true);
  for(auto& p:pool.pool)p.active=false;

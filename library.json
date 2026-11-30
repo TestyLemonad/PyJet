@@ -7,7 +7,7 @@
     "type": "git",
     "url": "http://tfs.cubecoders.local/DefaultCollection/MBed3D/_git/MBed3D"
   },
-  "version": "0.1.0",
+  "version": "0.3.2",
   "frameworks": ["arduino", "espidf"],
   "platforms": "*",
   "headers": "Jet.hpp",

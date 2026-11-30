@@ -335,31 +335,44 @@ namespace Renderer
         position.assign(pos);
     }
 
+    namespace
+    {
+        // Wrap an angle in degrees into [0, ANGLE_MAX). C's % keeps the sign of
+        // the dividend, so -90 used to be stored as -90 while 270 was stored as
+        // 270. Both happen to index the trig tables correctly, but every other
+        // angle comparison in the engine (zero-rotation fast paths,
+        // bakeRotation, billboard checks) then saw two different values for the
+        // same orientation.
+        inline int32_t normalizeAngleDegrees(int64_t degrees)
+        {
+            int32_t wrapped = static_cast<int32_t>(degrees % ANGLE_MAX);
+            if (wrapped < 0) wrapped += ANGLE_MAX;
+            return wrapped;
+        }
+    }
+
     void Object::setRotation(int32_t rotX, int32_t rotY, int32_t rotZ)
     {
-        rotation.x = rotX % ANGLE_MAX;
-        rotation.y = rotY % ANGLE_MAX;
-        rotation.z = rotZ % ANGLE_MAX;
+        rotation.assign(normalizeAngleDegrees(rotX),
+                        normalizeAngleDegrees(rotY),
+                        normalizeAngleDegrees(rotZ));
     }
 
     void Object::setRotation(const Vector3 &rot)
     {
-        rotation.assign(rot);
+        setRotation(rot.x, rot.y, rot.z);
     }
 
     void Object::rotate(int32_t angleX, int32_t angleY, int32_t angleZ)
     {
-        rotation.x = (rotation.x + angleX + ANGLE_MAX) % ANGLE_MAX;
-        rotation.y = (rotation.y + angleY + ANGLE_MAX) % ANGLE_MAX;
-        rotation.z = (rotation.z + angleZ + ANGLE_MAX) % ANGLE_MAX;
+        rotation.assign(normalizeAngleDegrees((int64_t)rotation.x + angleX),
+                        normalizeAngleDegrees((int64_t)rotation.y + angleY),
+                        normalizeAngleDegrees((int64_t)rotation.z + angleZ));
     }
 
     void Object::rotate(const Vector3 &rot)
     {
-        rotation.add(rot);
-        rotation.x %= ANGLE_MAX;
-        rotation.y %= ANGLE_MAX;
-        rotation.z %= ANGLE_MAX;
+        rotate(rot.x, rot.y, rot.z);
     }
 
     void Object::translate(int32_t dx, int32_t dy, int32_t dz)
@@ -371,20 +384,31 @@ namespace Renderer
 
     void Object::lookAt(const Vector3& target)
     {
-        // Calculate the direction vector from the camera to the target
-        Vector3 direction = target - position;
+        // Calculate the direction vector from the object to the target.
+        // Widen before subtracting/squaring: world coordinates are int32 and
+        // the squared horizontal distance overflows int32 for anything beyond
+        // roughly 46,000 units.
+        const double dx = (double)target.x - (double)position.x;
+        const double dy = (double)target.y - (double)position.y;
+        const double dz = (double)target.z - (double)position.z;
 
         // Calculate the rotation angles to look at the target in 3D space
         rotation.assign(
-            -static_cast<int32_t>(std::atan2(direction.y, std::sqrt(direction.x * direction.x + direction.z * direction.z)) * 180 / M_PI),
-            static_cast<int32_t>(std::atan2(direction.x, direction.z) * 180 / M_PI),
+            normalizeAngleDegrees((int64_t)std::llround(
+                -std::atan2(dy, std::sqrt(dx * dx + dz * dz)) * 180.0 / M_PI)),
+            normalizeAngleDegrees((int64_t)std::llround(
+                std::atan2(dx, dz) * 180.0 / M_PI)),
             0
         );
     }
 
     void Object::lookAt(const Object* targetObject)
     {
-        lookAt(targetObject->position);
+        if (!targetObject) return;
+        // Aim at the visual centre, matching the documented behaviour. For
+        // meshes whose vertices are not centred on the object position
+        // (centreVolume != 0) aiming at `position` missed the geometry.
+        lookAt(targetObject->position + targetObject->centreVolume);
     }
     void Object::bakeFlatLighting(const DirectionalLight* directionalLight,
                                    const AmbientLight*     ambientLight)

@@ -138,7 +138,7 @@ production firmware.
 
 `sprite_compositor.cpp` checks 96,768 full-width Scene renders against an
 independent compositor: negative/offscreen coordinates, clipping on all
-edges, scale 1Ã¢â‚¬â€œ4, combined material/sprite alpha, keyed and solid sprites,
+edges, scale 1-4, combined material/sprite alpha, keyed and solid sprites,
 additive blending, all 16 combinations of horizontal/vertical flips and
 mirrored halves, and registration in reverse z-order. Build it against
 Jet with the same full-width, non-interlaced configuration as the library,
@@ -238,6 +238,18 @@ intensity range and avoids a green cast. Existing CRT-enabled applications may
 need to retune their intensity. `Scene::crtEnabled` and `crtIntensity` are present
 when `POSTFX_CRT=1`; disabled builds preserve their previous rendering path.
 
+
+## Post-processing effects
+
+`postfx.cpp` covers the effects that have no dedicated fixture: FXAA bounds,
+bloom bleed around a bright patch, the chromatic channel split (red sampled
+`CHROMATIC_OFFSET` pixels to the right, blue to the left, green untouched),
+motion blur retaining the unblurred previous frame, pixelate block uniformity
+with ragged edges, the CRT overloads, and degenerate 0/negative geometries.
+Every block is compiled in only when its `POSTFX_*` flag is set, so the fixture
+prints a skip line for the stock configuration. Build it with
+`../src/PostFX.cpp` and an include path for `JetConfig.hpp`; run it once with
+the shipped config and once with all POSTFX flags enabled.
 
 ## Runtime cel lighting
 

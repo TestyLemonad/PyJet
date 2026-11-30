@@ -17,7 +17,7 @@ uint16_t Material::getColor(Vector2 uv) {
     return getColor(uv.x, uv.y);
 }
 
-inline uint16_t Material::getColor(int u, int v) {
+uint16_t Material::getColor(int u, int v) {
     #if !TEXTURE_MAPPING
     return color;
     #endif
